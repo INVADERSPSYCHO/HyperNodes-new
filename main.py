@@ -1,513 +1,237 @@
-
 import os
 import json
 import discord
 from discord.ext import commands
+from discord import app_commands
 
-# ==========================================
-# HYPERNODES ALL-IN-ONE EMBED BOT
-# ==========================================
-
-TOKEN = os.getenv("TOKEN")
+# ================= CONFIG =================
+TOKEN = os.getenv("TOKEN") or "YOUR_BOT_TOKEN_HERE"
 PREFIX = os.getenv("PREFIX", ".")
+SETTINGS_FILE = "server_data.json"
 
-LOGO_URL = "https://cdn.discordapp.com/avatars/1581338505018347623/8cc87f58e93b73c4daa4fc1bbf40b75f.png?size=512"
+# Tere Asli Links
+PANEL_LINK = "https://panel.hypermc.lol/"
+TICKET_LINK = "https://discord.com/channels/1495412922220941452/1581276380623142954"
 
-BANNER_URL = "https://cdn.discordapp.com/banners/1581338505018347623/251453e60082e40eca6ae92f8d74d44c.png?size=4096"
-
-DATA_FILE = "hypernodes_data.json"
+# Naya Custom Banner Link
+CUSTOM_BANNER = "https://cdn.discordapp.com/banners/1581338505018347623/f80d1b3b0db7d83b6b5bc7e9747093f1.png?size=4096"
 
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
 
-bot = commands.Bot(
-    command_prefix=PREFIX,
-    intents=intents,
-    help_command=None
-)
+class MyBot(commands.Bot):
+    def __init__(self):
+        super().__init__(command_prefix=PREFIX, intents=intents, help_command=None)
+        
+    async def setup_hook(self):
+        await self.tree.sync()
+        print("✅ Slash commands synced!")
 
-# ==========================================
-# DATA STORAGE
-# ==========================================
+bot = MyBot()
 
+# ================= STORAGE =================
 def load_data():
     try:
-        with open(DATA_FILE, "r", encoding="utf-8") as file:
-            return json.load(file)
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+        return {"greet": {}, "responder": {}}
 
 data = load_data()
 
 def save_data():
-    with open(DATA_FILE, "w", encoding="utf-8") as file:
-        json.dump(data, file, indent=4)
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4)
 
-def get_guild(guild_id):
-    return data.setdefault(str(guild_id), {
-        "welcome_channel": None,
-        "welcome_message": "Welcome {member} to {server}!",
-        "draft": {
-            "title": "HyperNodes",
-            "description": "Your custom embed description.",
-            "color": "#5865F2",
-            "image": None,
-            "thumbnail": LOGO_URL,
-            "footer": "HyperNodes Community",
-            "fields": []
-        }
-    })
-
-# ==========================================
-# EMBED BRANDING
-# ==========================================
-
-def brand_embed(embed):
-    embed.set_thumbnail(url=LOGO_URL)
-    embed.set_image(url=BANNER_URL)
+# ================= GLOBAL BRANDING HELPER =================
+def apply_global_branding(embed, guild):
+    # Icon lagana
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    
+    # Banner lagana (Pehle custom banner try karega, agar nahi toh server banner)
+    if CUSTOM_BANNER:
+        embed.set_image(url=CUSTOM_BANNER)
+    elif guild.banner:
+        embed.set_image(url=guild.banner.url)
+        
+    # Footer me panel link
     embed.set_footer(
-        text="HyperNodes • Community",
-        icon_url=LOGO_URL
+        text=f"🖥️ Panel: {PANEL_LINK}",
+        icon_url=guild.icon.url if guild.icon else discord.Embed.Empty
     )
     return embed
 
-def make_embed(title, description, color=0x5865F2):
-    embed = discord.Embed(
-        title=title,
-        description=description,
-        color=color
-    )
-    return brand_embed(embed)
+# ================= CUSTOM RESPONDER EVENT =================
+@bot.event
+async def on_message(message):
+    if message.author.bot or not message.guild:
+        return
 
-def get_draft_embed(guild_id):
-    draft = get_guild(guild_id)["draft"]
+    content_lower = message.content.lower()
+    responders = data["responder"].get(str(message.guild.id), {})
 
-    try:
-        color = int(draft["color"].replace("#", ""), 16)
-    except (ValueError, AttributeError):
-        color = 0x5865F2
+    for trigger, response_text in responders.items():
+        if trigger.lower() in content_lower:
+            try:
+                webhooks = await message.channel.webhooks()
+                webhook = discord.utils.get(webhooks, name="HyperNodes AutoResponder")
+                if webhook is None:
+                    webhook = await message.channel.create_webhook(name="HyperNodes AutoResponder")
+                
+                embed = discord.Embed(description=response_text, color=discord.Color.blurple())
+                apply_global_branding(embed, message.guild)
+                
+                await webhook.send(
+                    embed=embed,
+                    username="HyperNodes Support",
+                    avatar_url=message.guild.icon.url if message.guild.icon else None
+                )
+            except discord.Forbidden:
+                pass
+            break 
 
-    embed = discord.Embed(
-        title=draft["title"] or None,
-        description=draft["description"] or None,
-        color=color
-    )
+    await bot.process_commands(message)
 
-    thumbnail = draft.get("thumbnail")
-    image = draft.get("image")
-    footer = draft.get("footer")
-
-    if thumbnail:
-        embed.set_thumbnail(url=thumbnail)
-
-    if image:
-        embed.set_image(url=image)
-
-    if footer:
-        embed.set_footer(text=footer, icon_url=LOGO_URL)
-
-    for field in draft.get("fields", [])[:25]:
-        embed.add_field(
-            name=field["name"],
-            value=field["value"],
-            inline=field.get("inline", False)
-        )
-
-    return embed
-
-# ==========================================
-# EVENTS
-# ==========================================
-
+# ================= BASIC EVENTS =================
 @bot.event
 async def on_ready():
-    print("================================")
-    print(f"HyperNodes online: {bot.user}")
-    print(f"Prefix: {PREFIX}")
-    print("Embed system loaded!")
-    print("================================")
+    print(f"✅ Logged in as {bot.user}")
+    print("🚀 HyperNodes Bot is online!")
 
+# ================= PREMIUM WELCOME =================
 @bot.event
 async def on_member_join(member):
-    settings = get_guild(member.guild.id)
-    channel_id = settings.get("welcome_channel")
-
-    if not channel_id:
+    greet_data = data["greet"].get(str(member.guild.id))
+    if not greet_data or not greet_data.get("enabled"):
         return
+        
+    channel = member.guild.get_channel(greet_data["channel"])
+    if not channel: return
 
-    channel = member.guild.get_channel(channel_id)
-
-    if not channel:
-        return
-
-    message = settings.get(
-        "welcome_message",
-        "Welcome {member} to {server}!"
-    )
-
-    message = message.format(
-        member=member.mention,
-        server=member.guild.name,
-        member_count=member.guild.member_count
-    )
-
+    msg = greet_data["message"].replace("{member}", member.mention).replace("{server}", member.guild.name).replace("{member_count}", str(member.guild.member_count))
+    
     embed = discord.Embed(
-        title="🎉 Welcome to HyperNodes!",
-        description=(
-            f"{message}\n\n"
-            f"👤 **Member:** {member.mention}\n"
-            f"📊 **Members:** {member.guild.member_count}"
-        ),
-        color=0x5865F2
+        title="👑 WELCOME TO THE FAMILY",
+        description=f"{msg}\n\n**📌 Important Links:**\n> 🛒 **[Purchase Hosting]({TICKET_LINK})**\n> 🖥️ **[Access Panel]({PANEL_LINK})**",
+        color=discord.Color.from_rgb(255, 0, 127)
     )
-
+    embed.set_author(name=f"Welcome to {member.guild.name}!", icon_url=member.guild.icon.url if member.guild.icon else None)
     embed.set_thumbnail(url=member.display_avatar.url)
-    brand_embed(embed)
+    apply_global_branding(embed, member.guild)
+    
+    await channel.send(embed=embed)
 
-    try:
-        await channel.send(
-            embed=embed,
-            allowed_mentions=discord.AllowedMentions.none()
-        )
-    except discord.HTTPException as error:
-        print(f"Welcome error: {error}")
-
-# ==========================================
-# SETUP COMMAND
-# ==========================================
-
-@bot.command()
-@commands.has_guild_permissions(manage_guild=True)
-async def setup(ctx, channel: discord.TextChannel = None):
-    if channel:
-        settings = get_guild(ctx.guild.id)
-        settings["welcome_channel"] = channel.id
-        save_data()
-
-        description = (
-            f"✅ Welcome channel configured: {channel.mention}\n\n"
-            "Your welcome system is ready!"
-        )
-    else:
-        description = (
-            "**HyperNodes Setup**\n\n"
-            f"`{PREFIX}setup #welcome` — Configure welcome channel\n"
-            f"`{PREFIX}rules` — Send server rules\n"
-            f"`{PREFIX}terms` — Send server terms\n"
-            f"`{PREFIX}embed` — Custom embed help\n"
-            f"`{PREFIX}announce #channel message` — Announcement"
-        )
-
-    embed = make_embed("⚙️ HyperNodes Setup", description)
+# ================= HELPER COMMANDS =================
+@bot.hybrid_command(name="help", description="Show all bot commands")
+async def custom_help(ctx):
+    embed = discord.Embed(title="🤖 HyperNodes Bot Commands", description="Here is the list of commands:", color=discord.Color.blurple())
+    embed.add_field(name="General", value=f"`/panel`\n`/plans`\n`/rules`", inline=False)
+    embed.add_field(name="Admin", value=f"`/sentembdrs`\n`/responder add`\n`/greet setup`", inline=False)
+    apply_global_branding(embed, ctx.guild)
     await ctx.send(embed=embed)
 
-# ==========================================
-# RULES COMMAND
-# ==========================================
+@bot.hybrid_command(name="panel", description="Get HyperNodes control panel link")
+async def panel_cmd(ctx):
+    embed = discord.Embed(title="🖥️ HyperNodes Control Panel", description=f"Access your server panel here:\n**[Click to Login]({PANEL_LINK})**", color=discord.Color.green())
+    apply_global_branding(embed, ctx.guild)
+    await ctx.send(embed=embed)
 
-@bot.command()
-@commands.has_guild_permissions(manage_guild=True)
-async def rules(ctx, channel: discord.TextChannel = None):
-    channel = channel or ctx.channel
+@bot.hybrid_command(name="plans", description="Buy HyperNodes hosting plans", aliases=["buy", "pricing"])
+async def plans_cmd(ctx):
+    embed = discord.Embed(title="💎 HyperNodes Plans & Pricing", description=f"Want to purchase a server?\n\n🎟️ **[Click Here to Open a Ticket]({TICKET_LINK})**", color=discord.Color.blue())
+    apply_global_branding(embed, ctx.guild)
+    await ctx.send(embed=embed)
 
-    description = """
-**1. Respect Everyone**
-Treat all members with respect. Harassment and hate speech are not allowed.
+# ================= ADMIN: PREMIUM EMBED SENDER =================
+@bot.hybrid_command(name="sentembdrs", description="Send a custom embed with Title and Description")
+@app_commands.describe(
+    channel="Select the channel where you want to send the embed",
+    title="Enter the main headline of the embed",
+    description="Enter the main text/content of the embed",
+    color="Enter a hex color code (e.g., #FF007F) or leave blank for default"
+)
+@commands.has_guild_permissions(manage_messages=True)
+async def sentembdrs(ctx, channel: discord.TextChannel, title: str, description: str, color: str = None):
+    
+    embed_color = discord.Color.from_rgb(255, 0, 127)
+    if color:
+        try:
+            if color.startswith("#"):
+                embed_color = discord.Color(int(color.strip('#'), 16))
+            else:
+                embed_color = discord.Color(int(color))
+        except ValueError:
+            pass 
 
-**2. No Spam**
-Do not spam messages, mentions or unwanted promotions.
-
-**3. No Scams**
-Scams, phishing, malicious links and suspicious downloads are prohibited.
-
-**4. Use Correct Channels**
-Keep conversations in their appropriate channels.
-
-**5. Protect Privacy**
-Never share anyone's private information without permission.
-
-**6. Follow Staff Instructions**
-Respect moderators and their decisions.
-
-**7. Follow Discord Guidelines**
-All members must follow Discord's Terms of Service and Community Guidelines.
-
-**8. Enjoy HyperNodes**
-Help us keep this community friendly and welcoming!
-"""
-    embed = make_embed("🛡️ HYPERNODES • SERVER RULES", description)
-    await channel.send(embed=embed)
-    await ctx.send(f"✅ Rules embed sent to {channel.mention}.")
-
-# ==========================================
-# TERMS COMMAND
-# ==========================================
-
-@bot.command()
-@commands.has_guild_permissions(manage_guild=True)
-async def terms(ctx, channel: discord.TextChannel = None):
-    channel = channel or ctx.channel
-
-    description = """
-**1. Acceptance**
-By participating in HyperNodes, you agree to follow these Terms.
-
-**2. Community Conduct**
-Members must behave respectfully and responsibly.
-
-**3. Platform Guidelines**
-Follow Discord's Terms of Service and Community Guidelines.
-
-**4. Prohibited Activities**
-Scams, spam, harassment and malicious activities are not allowed.
-
-**5. Privacy**
-Do not publish another person's private information without permission.
-
-**6. Moderation**
-Moderators may remove content or restrict access when necessary.
-
-**7. Updates**
-These Terms may be updated when required. Members are responsible for following the latest version.
-"""
-    embed = make_embed("📜 HYPERNODES • TERMS & CONDITIONS", description)
-    await channel.send(embed=embed)
-    await ctx.send(f"✅ Terms embed sent to {channel.mention}.")
-
-# ==========================================
-# CUSTOM EMBED BUILDER
-# ==========================================
-
-@bot.group(invoke_without_command=True)
-@commands.has_guild_permissions(manage_guild=True)
-async def embed(ctx):
-    description = f"""
-**HyperNodes Custom Embed Builder**
-
-`{PREFIX}embed title <text>`
-`{PREFIX}embed description <text>`
-`{PREFIX}embed color <hex>`
-`{PREFIX}embed image <url>`
-`{PREFIX}embed thumbnail <url>`
-`{PREFIX}embed footer <text>`
-`{PREFIX}embed field Name | Value`
-`{PREFIX}embed preview`
-`{PREFIX}embed send #channel`
-`{PREFIX}embed clear`
-
-Create your own embeds and send them to any channel!
-"""
-    await ctx.send(embed=make_embed("🎨 EMBED BUILDER", description))
-
-@embed.command(name="title")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_title(ctx, *, text):
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["title"] = text[:256]
-    save_data()
-    await ctx.send("✅ Embed title updated.")
-
-@embed.command(name="description")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_description(ctx, *, text):
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["description"] = text[:4000]
-    save_data()
-    await ctx.send("✅ Embed description updated.")
-
-@embed.command(name="color")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_color(ctx, color):
-    color = color.lstrip("#")
-
+    embed = discord.Embed(title=title, description=description, color=embed_color)
+    apply_global_branding(embed, ctx.guild)
+    
     try:
-        value = int(color, 16)
-        if len(color) not in (3, 6) or value > 0xFFFFFF:
-            raise ValueError
-        if len(color) == 3:
-            color = "".join(ch * 2 for ch in color)
-    except ValueError:
-        return await ctx.send("❌ Use a valid hex color, e.g. `5865F2`.")
+        await channel.send(embed=embed)
+        if ctx.interaction is None:
+            await ctx.message.delete()
+        else:
+            await ctx.send(f"✅ Embed sent successfully in {channel.mention}!", ephemeral=True)
+    except discord.Forbidden:
+        await ctx.send("❌ I don't have permission to send messages in that channel.", ephemeral=True)
 
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["color"] = "#" + color
+# ================= CUSTOM RESPONDER SETUP =================
+@bot.hybrid_group(name="responder", description="Manage auto-responders")
+@commands.has_guild_permissions(manage_messages=True)
+async def responder(ctx):
+    await ctx.send(f"Usage: `/responder add` or `/responder remove`")
+
+@responder.command(name="add", description="Add an auto-responder")
+@commands.has_guild_permissions(manage_messages=True)
+async def responder_add(ctx, trigger: str, *, reply: str):
+    guild_data = data["responder"].setdefault(str(ctx.guild.id), {})
+    guild_data[trigger.lower()] = reply
     save_data()
-    await ctx.send(f"✅ Embed color set to `#{color}`.")
+    await ctx.send(f"✅ Auto-responder added for word: **{trigger}**")
 
-@embed.command(name="image")
+@responder.command(name="remove", description="Remove an auto-responder")
+@commands.has_guild_permissions(manage_messages=True)
+async def responder_remove(ctx, trigger: str):
+    guild_data = data["responder"].get(str(ctx.guild.id), {})
+    if trigger.lower() in guild_data:
+        del guild_data[trigger.lower()]
+        save_data()
+        await ctx.send(f"✅ Auto-responder removed for word: **{trigger}**")
+    else:
+        await ctx.send("❌ Trigger not found.")
+
+# ================= GREET SYSTEM =================
+@bot.hybrid_group(name="greet", description="Manage welcome system")
 @commands.has_guild_permissions(manage_guild=True)
-async def embed_image(ctx, url):
-    if not url.startswith(("https://", "http://")):
-        return await ctx.send("❌ Please provide a valid image URL.")
+async def greet(ctx):
+    await ctx.send(f"Usage: `/greet setup` | `/greet message`")
 
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["image"] = url
+@greet.command(name="setup", description="Set welcome channel")
+@commands.has_guild_permissions(manage_guild=True)
+async def greet_setup(ctx, channel: discord.TextChannel):
+    guild_data = data["greet"].setdefault(str(ctx.guild.id), {"enabled": True, "message": "Greetings, {member}! 🫡\n\nWelcome to the ultimate hosting frontier. You are our {member_count}th warrior to join **{server}**. ⚡"})
+    guild_data["channel"] = channel.id
+    guild_data["enabled"] = True
     save_data()
-    await ctx.send("✅ Embed image updated.")
+    await ctx.send(f"✅ Welcome messages enabled in {channel.mention}")
 
-@embed.command(name="thumbnail")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_thumbnail(ctx, url):
-    if not url.startswith(("https://", "http://")):
-        return await ctx.send("❌ Please provide a valid image URL.")
+# ================= RULES =================
+@bot.hybrid_command(name="rules", description="Show server rules")
+async def rules_cmd(ctx):
+    desc = "**1. Be Respectful**\nNo harassment or hate speech.\n\n**2. No Spam**\nNo message spam or unwanted promos.\n\n**3. No Scams**\nPhishing and malicious links are banned.\n\n**4. Follow Staff**\nListen to moderators.\n\n**5. Have Fun!**"
+    embed = discord.Embed(title="🛡️ HyperNodes — Server Rules", description=desc, color=discord.Color.green())
+    apply_global_branding(embed, ctx.guild)
+    await ctx.send(embed=embed)
 
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["thumbnail"] = url
-    save_data()
-    await ctx.send("✅ Embed thumbnail updated.")
-
-@embed.command(name="footer")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_footer(ctx, *, text):
-    settings = get_guild(ctx.guild.id)
-    settings["draft"]["footer"] = text[:2048]
-    save_data()
-    await ctx.send("✅ Embed footer updated.")
-
-@embed.command(name="field")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_field(ctx, *, text):
-    if "|" not in text:
-        return await ctx.send(
-            "❌ Format: `.embed field Field Name | Field Value`"
-        )
-
-    name, value = [part.strip() for part in text.split("|", 1)]
-
-    if not name or not value or len(name) > 256 or len(value) > 1024:
-        return await ctx.send("❌ Invalid field name or value.")
-
-    settings = get_guild(ctx.guild.id)
-    fields = settings["draft"].setdefault("fields", [])
-
-    if len(fields) >= 25:
-        return await ctx.send("❌ Maximum 25 fields allowed.")
-
-    fields.append({
-        "name": name,
-        "value": value,
-        "inline": False
-    })
-    save_data()
-    await ctx.send("✅ Embed field added.")
-
-@embed.command(name="preview")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_preview(ctx):
-    await ctx.send(embed=get_draft_embed(ctx.guild.id))
-
-@embed.command(name="send")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_send(ctx, channel: discord.TextChannel):
-    try:
-        await channel.send(embed=get_draft_embed(ctx.guild.id))
-        await ctx.send(f"✅ Custom embed sent to {channel.mention}.")
-    except discord.HTTPException as error:
-        await ctx.send(f"❌ Could not send embed: {error}")
-
-@embed.command(name="clear")
-@commands.has_guild_permissions(manage_guild=True)
-async def embed_clear(ctx):
-    settings = get_guild(ctx.guild.id)
-    settings["draft"] = {
-        "title": "HyperNodes",
-        "description": "Your custom embed description.",
-        "color": "#5865F2",
-        "image": None,
-        "thumbnail": LOGO_URL,
-        "footer": "HyperNodes Community",
-        "fields": []
-    }
-    save_data()
-    await ctx.send("✅ Embed builder reset.")
-
-# ==========================================
-# WELCOME MESSAGE CUSTOMIZATION
-# ==========================================
-
-@bot.command()
-@commands.has_guild_permissions(manage_guild=True)
-async def welcome(ctx, *, message):
-    settings = get_guild(ctx.guild.id)
-
-    settings["welcome_message"] = message
-    save_data()
-
-    await ctx.send(
-        "✅ Welcome message updated!\n"
-        "Placeholders: `{member}`, `{server}`, `{member_count}`"
-    )
-
-# ==========================================
-# ANNOUNCEMENT COMMAND
-# ==========================================
-
-@bot.command()
-@commands.has_guild_permissions(manage_guild=True)
-async def announce(ctx, channel: discord.TextChannel, *, message):
-    embed = make_embed("📢 HYPERNODES • ANNOUNCEMENT", message)
-
-    await channel.send(embed=embed)
-    await ctx.send(f"✅ Announcement sent to {channel.mention}.")
-
-# ==========================================
-# HELP COMMAND
-# ==========================================
-
-@bot.command()
-async def help(ctx):
-    description = f"""
-**⚙️ Setup**
-`{PREFIX}setup #welcome`
-
-**👋 Welcome**
-`{PREFIX}welcome <message>`
-
-**📜 Server Information**
-`{PREFIX}rules`
-`{PREFIX}terms`
-
-**🎨 Custom Embeds**
-`{PREFIX}embed`
-`{PREFIX}embed preview`
-`{PREFIX}embed send #channel`
-
-**📢 Announcements**
-`{PREFIX}announce #channel <message>`
-
-**Made with HyperNodes branding.**
-"""
-    await ctx.send(embed=make_embed("✨ HYPERNODES • HELP", description))
-
-# ==========================================
-# ERROR HANDLER
-# ==========================================
-
+# ================= ERROR HANDLING =================
 @bot.event
 async def on_command_error(ctx, error):
     if isinstance(error, commands.MissingPermissions):
-        return await ctx.send("❌ You need **Manage Server** permission.")
-
-    if isinstance(error, commands.MissingRequiredArgument):
-        return await ctx.send(
-            f"❌ Missing argument. Use `{PREFIX}help`."
-        )
-
-    if isinstance(error, commands.BadArgument):
-        return await ctx.send("❌ Invalid channel or argument.")
-
-    if isinstance(error, commands.CommandNotFound):
-        return
-
+        return await ctx.send("❌ You need **Manage Server** or **Manage Messages** permission.", ephemeral=True)
     print(f"Command error: {error}")
 
-# ==========================================
-# START BOT
-# ==========================================
-
-if not TOKEN:
-    raise RuntimeError("TOKEN environment variable is missing!")
-
-bot.run(TOKEN)
-  
+# ================= START =================
+if __name__ == "__main__":
+    bot.run(TOKEN)
